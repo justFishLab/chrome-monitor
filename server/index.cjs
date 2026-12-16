@@ -116,7 +116,11 @@ app.post('/api/login-check', async (req,res) => {
       const signout = !!document.querySelector('a[href*="Logout"],a[href*="SignOut"],[aria-label*="Google Account"],[aria-label*="Akun Google"]');
       if (signout) return 'Indikasi login aktif';
       if (/Sign up for free|Sign in to continue|Masuk ke Akun Google/.test(text) || document.querySelector('input[type="email"],input[type="password"]')) return 'Perlu login / konfirmasi';
-      if (${JSON.stringify(site)} === 'arena' && document.querySelector('[data-testid="inbox-menu-dot"]')) return 'Indikasi login aktif';
+      if (${JSON.stringify(site)} === 'arena') {
+        const workspace=[...document.querySelectorAll('h1')].some(h=>h.innerText.trim()==='What would you like to do?');
+        const loggedOut=document.querySelector('[data-testid="logged-out-homepage"]');
+        if (!loggedOut && (document.querySelector('[data-testid="inbox-menu-dot"]') || workspace)) return 'Indikasi login aktif';
+      }
       return 'Belum terkonfirmasi — periksa lewat VNC';
     })()`);
   }
