@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: "How long to hold the session open (max 350)"
-        default: "330"
-      tabs:
-        description: "Blank tabs to pre-open for manual setup"
-        default: "0"
+        description: "How long to hold the session open (max 345)"
+        default: "345"
+      extra_urls:
+        description: "Additional URLs to open, space separated"
+        default: ""
 
 concurrency:
   group: chrome-session
@@ -17,11 +17,15 @@ concurrency:
 jobs:
   session:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    # GitHub-hosted runners hard-kill a job at 360 minutes. Stopping at 358
+    # keeps a margin, and the hold loop stops earlier still so the profile
+    # always gets saved before the runner is taken away.
+    timeout-minutes: 358
     env:
       DISPLAY: ":99"
       PROFILE: /home/runner/chrome-profile
       HOSTNAME_VNC: vnc.justfish.dpdns.org
+      START_URLS: "https://accounts.google.com/ https://arena.ai/"
 
     steps:
       - uses: actions/checkout@v4
@@ -94,7 +98,7 @@ jobs:
             --disable-features=IntensiveWakeUpThrottling,HighEfficiencyModeAvailable \
             --start-maximized \
             --window-size=1920,1080 \
-            about:blank > /tmp/chrome.log 2>&1 &
+            $START_URLS ${{ inputs.extra_urls }} > /tmp/chrome.log 2>&1 &
           echo $! > /tmp/chrome.pid
           for i in $(seq 1 60); do
             curl -sf http://127.0.0.1:9222/json/version >/dev/null && break
@@ -102,9 +106,12 @@ jobs:
           done
           curl -s http://127.0.0.1:9222/json/version | head -c 200; echo
 
-      - name: Pre-open tabs
-        if: inputs.tabs != '0'
-        run: node scripts/poc.js open "${{ inputs.tabs }}"
+      - name: Confirm the start tabs opened
+        run: |
+          sleep 8
+          echo "--- open tabs ---"
+          curl -s http://127.0.0.1:9222/json/list \
+            | python3 -c 'import json,sys; [print(" -", t["url"]) for t in json.load(sys.stdin) if t["type"]=="page"]'
 
       - name: Start VNC behind a password
         env:
@@ -134,7 +141,10 @@ jobs:
           echo "Open: https://${HOSTNAME_VNC}/vnc.html?autoconnect=1&resize=remote"
           echo "Authenticate with Cloudflare Access, then enter the VNC password."
           echo "Cancel this workflow run from the Actions UI when you are done."
-          END=$(( $(date +%s) + ${{ inputs.minutes }} * 60 ))
+          MINUTES=${{ inputs.minutes }}
+          [ "$MINUTES" -gt 345 ] && MINUTES=345 && echo "Clamped to 345 min to stay under the 6 hour job limit"
+          echo "Session will hold for ${MINUTES} minutes"
+          END=$(( $(date +%s) + MINUTES * 60 ))
           while [ "$(date +%s)" -lt "$END" ]; do
             sleep 60
             if ! kill -0 "$(cat /tmp/chrome.pid)" 2>/dev/null; then
