@@ -64,11 +64,7 @@ jobs:
           echo "--- md5 ---"
           md5sum "$DB" "$PROFILE/Local State"
           echo "--- OSCrypt hints in Local State ---"
-          python3 -c "
-import json
-d=json.load(open('$PROFILE/Local State'))
-print('os_crypt keys:', list(d.get('os_crypt', {}).keys()) or 'NONE')
-"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("os_crypt keys:", list(d.get("os_crypt", {}).keys()) or "NONE")' "$PROFILE/Local State"
 
       - name: Pack profile
         env:
