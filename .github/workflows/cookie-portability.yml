@@ -1,0 +1,157 @@
+name: cookie-portability
+
+# Proves (or disproves) the single assumption the 6-hour cycle depends on:
+# that a Chrome profile written on one ephemeral runner can be restored on a
+# different runner with its encrypted cookies still readable.
+# This only works if --password-store=basic is used, because without a keyring
+# Chrome would otherwise generate a fresh cookie encryption key every run.
+
+on:
+  workflow_dispatch:
+
+env:
+  PROFILE: /home/runner/chrome-profile
+  CACHE_KEY_PREFIX: cookie-test
+
+jobs:
+  write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DISPLAY: ":99"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          npm install ws --no-save --silent
+
+      - name: Start Xvfb and Chrome
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
+          sleep 3
+          mkdir -p "$PROFILE"
+          google-chrome \
+            --user-data-dir="$PROFILE" \
+            --password-store=basic \
+            --remote-debugging-port=9222 \
+            --no-first-run --no-default-browser-check \
+            --no-sandbox --disable-dev-shm-usage \
+            about:blank > /tmp/chrome.log 2>&1 &
+          echo $! > /tmp/chrome.pid
+
+      - name: Write a persistent cookie
+        run: node scripts/cookie-test.js set "run-${{ github.run_id }}"
+
+      - name: Shut Chrome down cleanly
+        run: |
+          kill -TERM "$(cat /tmp/chrome.pid)" 2>/dev/null || true
+          for i in $(seq 1 30); do
+            kill -0 "$(cat /tmp/chrome.pid)" 2>/dev/null || break
+            sleep 1
+          done
+          echo "Chrome stopped, cookie DB flushed"
+
+      - name: Is the cookie encrypted on disk?
+        run: |
+          DB="$PROFILE/Default/Network/Cookies"
+          [ -f "$DB" ] || DB="$PROFILE/Default/Cookies"
+          echo "Cookie DB: $DB ($(du -h "$DB" | cut -f1))"
+          if strings "$DB" | grep -q "run-${{ github.run_id }}"; then
+            echo "NOTE: cookie value is stored in PLAINTEXT"
+          else
+            echo "NOTE: cookie value is ENCRYPTED on disk (expected)"
+          fi
+
+      - name: Pack slim profile
+        env:
+          PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
+        run: |
+          cd /home/runner
+          : > /tmp/keep.txt
+          for p in \
+            "chrome-profile/Local State" \
+            "chrome-profile/Default/Cookies" \
+            "chrome-profile/Default/Preferences" \
+            "chrome-profile/Default/Login Data" \
+            "chrome-profile/Default/Web Data" \
+            "chrome-profile/Default/Network"
+          do
+            [ -e "$p" ] && echo "$p" >> /tmp/keep.txt
+          done
+          echo "--- files kept ---"; cat /tmp/keep.txt
+          tar -czf /tmp/profile.tar.gz -T /tmp/keep.txt
+          gpg --batch --yes --quiet --symmetric --cipher-algo AES256 \
+            --passphrase "$PROFILE_PASSPHRASE" \
+            -o /tmp/profile.tar.gz.gpg /tmp/profile.tar.gz
+          echo "--- slim encrypted profile size ---"
+          du -sh /tmp/profile.tar.gz.gpg
+
+      - name: Save profile to cache
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/profile.tar.gz.gpg
+          key: ${{ env.CACHE_KEY_PREFIX }}-${{ github.run_id }}
+
+  read:
+    needs: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DISPLAY: ":99"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Confirm this is a different machine
+        run: |
+          echo "Hostname: $(hostname)"
+          echo "Boot ID : $(cat /proc/sys/kernel/random/boot_id)"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          npm install ws --no-save --silent
+
+      - name: Restore profile from cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/profile.tar.gz.gpg
+          key: ${{ env.CACHE_KEY_PREFIX }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      - name: Unpack profile
+        env:
+          PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
+        run: |
+          gpg --batch --yes --quiet --passphrase "$PROFILE_PASSPHRASE" \
+            --decrypt /tmp/profile.tar.gz.gpg > /tmp/profile.tar.gz
+          tar -xzf /tmp/profile.tar.gz -C /home/runner
+          find "$PROFILE" -type f | head -20
+
+      - name: Start Xvfb and Chrome on the restored profile
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
+          sleep 3
+          google-chrome \
+            --user-data-dir="$PROFILE" \
+            --password-store=basic \
+            --remote-debugging-port=9222 \
+            --no-first-run --no-default-browser-check \
+            --no-sandbox --disable-dev-shm-usage \
+            about:blank > /tmp/chrome.log 2>&1 &
+          echo $! > /tmp/chrome.pid
+
+      - name: ">>> Can the cookie still be read? <<<"
+        run: node scripts/cookie-test.js check "run-${{ github.run_id }}"
+
+      - name: Clean up test cache
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache delete "${{ env.CACHE_KEY_PREFIX }}-${{ github.run_id }}" \
+            --repo "${{ github.repository }}" || true
