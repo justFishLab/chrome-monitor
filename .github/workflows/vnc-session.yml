@@ -1,0 +1,196 @@
+name: chrome-vnc-session
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long to hold the session open (max 350)"
+        default: "330"
+      tabs:
+        description: "Blank tabs to pre-open for manual setup"
+        default: "0"
+
+concurrency:
+  group: chrome-session
+  cancel-in-progress: false
+
+jobs:
+  session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      DISPLAY: ":99"
+      PROFILE: /home/runner/chrome-profile
+      HOSTNAME_VNC: vnc.justfish.dpdns.org
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Guard required secrets
+        env:
+          CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+          PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
+        run: |
+          missing=0
+          [ -n "$CF_TUNNEL_TOKEN" ]   || { echo "::error::CF_TUNNEL_TOKEN is not set"; missing=1; }
+          [ -n "$VNC_PASSWORD" ]      || { echo "::error::VNC_PASSWORD is not set"; missing=1; }
+          [ -n "$PROFILE_PASSPHRASE" ]|| { echo "::error::PROFILE_PASSPHRASE is not set"; missing=1; }
+          exit $missing
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb x11vnc novnc websockify
+          curl -fsSL -o /tmp/cloudflared.deb \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i /tmp/cloudflared.deb
+          npm install ws --no-save --silent
+          google-chrome --version
+          cloudflared --version
+
+      - name: Restore Chrome profile
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/profile.tar.gz.gpg
+          key: chrome-profile
+
+      - name: Unpack profile if present
+        env:
+          PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
+        run: |
+          mkdir -p "$PROFILE"
+          if [ -f /tmp/profile.tar.gz.gpg ]; then
+            gpg --batch --yes --quiet --passphrase "$PROFILE_PASSPHRASE" \
+              --decrypt /tmp/profile.tar.gz.gpg > /tmp/profile.tar.gz
+            tar -xzf /tmp/profile.tar.gz -C /home/runner
+            echo "Profile restored - Google login should still be active"
+          else
+            echo "No cached profile - this is a first run, you will need to log in"
+          fi
+
+      - name: Start Xvfb
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
+          for i in $(seq 1 30); do
+            xdpyinfo -display :99 >/dev/null 2>&1 && break
+            sleep 1
+          done
+
+      - name: Start Chrome
+        run: |
+          google-chrome \
+            --user-data-dir="$PROFILE" \
+            --password-store=basic \
+            --remote-debugging-port=9222 \
+            --remote-allow-origins='*' \
+            --no-first-run \
+            --no-default-browser-check \
+            --no-sandbox \
+            --disable-dev-shm-usage \
+            --disable-background-timer-throttling \
+            --disable-backgrounding-occluded-windows \
+            --disable-renderer-backgrounding \
+            --disable-features=IntensiveWakeUpThrottling,HighEfficiencyModeAvailable \
+            --start-maximized \
+            --window-size=1920,1080 \
+            about:blank > /tmp/chrome.log 2>&1 &
+          echo $! > /tmp/chrome.pid
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:9222/json/version >/dev/null && break
+            sleep 1
+          done
+          curl -s http://127.0.0.1:9222/json/version | head -c 200; echo
+
+      - name: Pre-open tabs
+        if: inputs.tabs != '0'
+        run: node scripts/poc.js open "${{ inputs.tabs }}"
+
+      - name: Start VNC behind a password
+        env:
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+        run: |
+          mkdir -p /home/runner/.vnc
+          x11vnc -storepasswd "$VNC_PASSWORD" /home/runner/.vnc/passwd
+          x11vnc -display :99 -forever -shared -bg -quiet \
+            -rfbauth /home/runner/.vnc/passwd -rfbport 5900 -localhost
+          sleep 2
+          websockify --web=/usr/share/novnc 6080 localhost:5900 > /tmp/websockify.log 2>&1 &
+          sleep 3
+          curl -sS -o /dev/null -w "noVNC local status: %{http_code}\n" http://localhost:6080/vnc.html
+
+      - name: Start Cloudflare Tunnel
+        env:
+          CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
+        run: |
+          cloudflared tunnel --no-autoupdate run \
+            --token "$CF_TUNNEL_TOKEN" > /tmp/cloudflared.log 2>&1 &
+          sleep 12
+          grep -iE "registered|connection|error" /tmp/cloudflared.log | tail -10 || true
+          echo "::notice title=VNC ready::https://${HOSTNAME_VNC}/vnc.html?autoconnect=1&resize=remote"
+
+      - name: Hold session open
+        run: |
+          echo "Open: https://${HOSTNAME_VNC}/vnc.html?autoconnect=1&resize=remote"
+          echo "Authenticate with Cloudflare Access, then enter the VNC password."
+          echo "Cancel this workflow run from the Actions UI when you are done."
+          END=$(( $(date +%s) + ${{ inputs.minutes }} * 60 ))
+          while [ "$(date +%s)" -lt "$END" ]; do
+            sleep 60
+            if ! kill -0 "$(cat /tmp/chrome.pid)" 2>/dev/null; then
+              echo "::error::Chrome died"
+              exit 1
+            fi
+            TABS=$(curl -s http://127.0.0.1:9222/json/list | grep -c '"type": "page"' || echo 0)
+            LEFT=$(( (END - $(date +%s)) / 60 ))
+            echo "[$(date -u +%H:%M:%S)] alive | tabs=${TABS} | ${LEFT} min left"
+          done
+
+      - name: Shut Chrome down cleanly and save profile
+        if: always()
+        env:
+          PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
+        run: |
+          pkill -f cloudflared || true
+          pkill -f x11vnc || true
+          kill -TERM "$(cat /tmp/chrome.pid)" 2>/dev/null || true
+          for i in $(seq 1 30); do
+            kill -0 "$(cat /tmp/chrome.pid)" 2>/dev/null || break
+            sleep 1
+          done
+          cd /home/runner
+          : > /tmp/keep.txt
+          for p in \
+            "chrome-profile/Local State" \
+            "chrome-profile/Default/Cookies" \
+            "chrome-profile/Default/Preferences" \
+            "chrome-profile/Default/Login Data" \
+            "chrome-profile/Default/Web Data" \
+            "chrome-profile/Default/Network"
+          do
+            [ -e "$p" ] && echo "$p" >> /tmp/keep.txt
+          done
+          echo "--- files kept ---"; cat /tmp/keep.txt
+          tar -czf /tmp/profile.tar.gz -T /tmp/keep.txt
+          gpg --batch --yes --quiet --symmetric --cipher-algo AES256 \
+            --passphrase "$PROFILE_PASSPHRASE" \
+            -o /tmp/profile.tar.gz.gpg /tmp/profile.tar.gz
+          echo "Encrypted profile size:"; du -sh /tmp/profile.tar.gz.gpg
+
+      - name: Delete previous profile cache
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete chrome-profile --repo "${{ github.repository }}" || true
+
+      - name: Save Chrome profile
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/profile.tar.gz.gpg
+          key: chrome-profile
+
+      - name: Tunnel log tail
+        if: always()
+        run: tail -30 /tmp/cloudflared.log || true
