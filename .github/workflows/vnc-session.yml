@@ -158,6 +158,7 @@ jobs:
           fi
           echo "Session will hold for ${MINUTES} minutes"
           END=$(( $(date +%s) + MINUTES * 60 ))
+          TICK=0
           while [ "$(date +%s)" -lt "$END" ]; do
             sleep 60
             if ! kill -0 "$(cat /tmp/chrome.pid)" 2>/dev/null; then
@@ -167,7 +168,21 @@ jobs:
             TABS=$(curl -s http://127.0.0.1:9222/json/list | grep -c '"type": "page"' || echo 0)
             LEFT=$(( (END - $(date +%s)) / 60 ))
             echo "[$(date -u +%H:%M:%S)] alive | tabs=${TABS} | ${LEFT} min left"
+
+            # Every 5 minutes, read every tab over CDP. This never navigates,
+            # so a battle in progress is untouched, and it captures the A/B
+            # panes that only exist while the session is live.
+            TICK=$((TICK + 1))
+            if [ $((TICK % 5)) -eq 0 ]; then
+              node scripts/snapshot.js || echo "snapshot failed, continuing"
+            fi
           done
+
+      # Must run while Chrome is still alive, otherwise there is nothing to read.
+      - name: Final snapshot before shutdown
+        if: always()
+        continue-on-error: true
+        run: node scripts/snapshot.js || true
 
       - name: Shut Chrome down cleanly and save profile
         if: always()
@@ -243,6 +258,14 @@ jobs:
                 echo "deleting $k"
                 gh cache delete "$k" --repo "${{ github.repository }}" || true
               done
+
+      - name: Upload snapshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-snapshots
+          path: /tmp/snapshots
+          if-no-files-found: warn
 
       - name: Tunnel log tail
         if: always()
