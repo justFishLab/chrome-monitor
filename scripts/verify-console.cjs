@@ -19,7 +19,15 @@ async function main(){
       const timer=setTimeout(()=>{ws.terminate();reject(new Error('VNC handshake timeout'));},10000);
       ws.on('error',reject);ws.on('message',data=>{clearTimeout(timer);try{assert.match(data.toString(),/^RFB /);ws.close();resolve();}catch(e){ws.close();reject(e);}});
     });
-    const report={verifiedAt:new Date().toISOString(),restored:cfg.profileRestored,metrics:true,createTab:true,activateTab:true,vncRfbHandshake:true,loginIndicators:await post('login-check')};
+    // Arena hydrates after navigation; don't label an early blank DOM as logged out.
+    let loginIndicators;
+    for (let attempt=0;attempt<10;attempt++) {
+      loginIndicators=await post('login-check');
+      if (!Object.values(loginIndicators).some(value=>value.startsWith('Belum terkonfirmasi'))) break;
+      await new Promise(resolve=>setTimeout(resolve,3000));
+    }
+    if(cfg.canSchedule) assert.equal((await fetch(`${origin}/api/schedule`)).status,200);
+    const report={verifiedAt:new Date().toISOString(),restored:cfg.profileRestored,metrics:true,createTab:true,activateTab:true,vncRfbHandshake:true,scheduleReadable:cfg.canSchedule,loginIndicators};
     fs.writeFileSync('/tmp/console-readiness.json',JSON.stringify(report,null,2));
     console.log(JSON.stringify(report,null,2));
   } finally {
