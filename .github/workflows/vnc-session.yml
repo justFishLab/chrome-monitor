@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: "How long to hold the session open (max 345)"
-        default: "345"
+        description: 'Total job budget (15–360 minutes, includes setup + 8 minutes for backup)'
+        required: true
+        default: '360'
       extra_urls:
-        description: "Additional URLs to open, space separated"
-        default: ""
+        description: 'Additional HTTP/HTTPS URLs, separated by spaces'
+        default: ''
 
 concurrency:
   group: chrome-session
@@ -16,257 +17,120 @@ concurrency:
 
 permissions:
   contents: read
-  # Needed to prune old profile caches; without it gh cache delete gets a 403.
   actions: write
 
 jobs:
   session:
     runs-on: ubuntu-latest
-    # GitHub-hosted runners hard-kill a job at 360 minutes. Stopping at 358
-    # keeps a margin, and the hold loop stops earlier still so the profile
-    # always gets saved before the runner is taken away.
-    timeout-minutes: 358
+    timeout-minutes: 360
     env:
-      DISPLAY: ":99"
+      DISPLAY: ':99'
       PROFILE: /home/runner/chrome-profile
       HOSTNAME_VNC: vnc.justfish.dpdns.org
-      START_URLS: "https://accounts.google.com/ https://arena.ai/"
-
+      SESSION_MINUTES: ${{ inputs.minutes }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Guard required secrets
+      - name: Validate and start session clock
         env:
           CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
-          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
           PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
         run: |
-          missing=0
-          [ -n "$CF_TUNNEL_TOKEN" ]   || { echo "::error::CF_TUNNEL_TOKEN is not set"; missing=1; }
-          [ -n "$VNC_PASSWORD" ]      || { echo "::error::VNC_PASSWORD is not set"; missing=1; }
-          [ -n "$PROFILE_PASSPHRASE" ]|| { echo "::error::PROFILE_PASSPHRASE is not set"; missing=1; }
-          exit $missing
-
-      - name: Install dependencies
+          node -e 'require("./server/control.cjs").minutes(process.env.SESSION_MINUTES)'
+          test -n "$CF_TUNNEL_TOKEN"
+          test -n "$PROFILE_PASSPHRASE"
+          test -n "$VNC_PASSWORD"
+          echo "SESSION_STARTED=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install and build console
         run: |
+          npm ci
+          npm test
+          npm run build
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb x11vnc novnc websockify
-          curl -fsSL -o /tmp/cloudflared.deb \
-            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo apt-get install -y -qq xvfb x11vnc novnc websockify openbox
+          curl -fsSL -o /tmp/cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
           sudo dpkg -i /tmp/cloudflared.deb
-          npm install ws --no-save --silent
-          google-chrome --version
-          cloudflared --version
-
-      # A fixed cache key cannot be overwritten, and the save step only emits a
-      # warning when it refuses, so a failed save looks green. Writing to a
-      # unique key every run and restoring by prefix avoids that trap entirely.
       - name: Restore Chrome profile
+        id: restore
         uses: actions/cache/restore@v4
         with:
           path: /tmp/profile.tar.gz.gpg
-          key: chrome-profile-${{ github.run_id }}
+          key: chrome-profile-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             chrome-profile-
-
-      - name: Unpack profile if present
+      - name: Decrypt profile
         env:
           PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
-        run: |
-          mkdir -p "$PROFILE"
-          if [ -f /tmp/profile.tar.gz.gpg ]; then
-            gpg --batch --yes --quiet --passphrase "$PROFILE_PASSPHRASE" \
-              --decrypt /tmp/profile.tar.gz.gpg > /tmp/profile.tar.gz
-            tar -xzf /tmp/profile.tar.gz -C /home/runner
-            echo "Profile restored - Google login should still be active"
-          else
-            echo "No cached profile - this is a first run, you will need to log in"
-          fi
-
-      - name: Start Xvfb
-        run: |
-          Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
-          for i in $(seq 1 30); do
-            xdpyinfo -display :99 >/dev/null 2>&1 && break
-            sleep 1
-          done
-
-      - name: Start Chrome
-        run: |
-          google-chrome \
-            --user-data-dir="$PROFILE" \
-            --password-store=basic \
-            --remote-debugging-port=9222 \
-            --remote-allow-origins='*' \
-            --no-first-run \
-            --no-default-browser-check \
-            --no-sandbox \
-            --disable-dev-shm-usage \
-            --disable-background-timer-throttling \
-            --disable-backgrounding-occluded-windows \
-            --disable-renderer-backgrounding \
-            --disable-features=IntensiveWakeUpThrottling,HighEfficiencyModeAvailable \
-            --start-maximized \
-            --window-size=1920,1080 \
-            $START_URLS ${{ inputs.extra_urls }} > /tmp/chrome.log 2>&1 &
-          echo $! > /tmp/chrome.pid
-          for i in $(seq 1 60); do
-            curl -sf http://127.0.0.1:9222/json/version >/dev/null && break
-            sleep 1
-          done
-          curl -s http://127.0.0.1:9222/json/version | head -c 200; echo
-
-      - name: Confirm the start tabs opened
-        run: |
-          sleep 8
-          echo "--- open tabs ---"
-          curl -s http://127.0.0.1:9222/json/list \
-            | python3 -c 'import json,sys; [print(" -", t["url"]) for t in json.load(sys.stdin) if t["type"]=="page"]'
-
-      - name: Start VNC behind a password
+        run: bash scripts/profile.sh restore
+      - name: Start Chrome and VNC
         env:
           VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
-        run: |
-          mkdir -p /home/runner/.vnc
-          x11vnc -storepasswd "$VNC_PASSWORD" /home/runner/.vnc/passwd
-          x11vnc -display :99 -forever -shared -bg -quiet \
-            -rfbauth /home/runner/.vnc/passwd -rfbport 5900 -localhost
-          sleep 2
-          websockify --web=/usr/share/novnc 6080 localhost:5900 > /tmp/websockify.log 2>&1 &
-          sleep 3
-          curl -sS -o /dev/null -w "noVNC local status: %{http_code}\n" http://localhost:6080/vnc.html
-
-      - name: Start Cloudflare Tunnel
+          EXTRA_URLS: ${{ inputs.extra_urls }}
+        run: bash scripts/start-desktop.sh
+      - name: Start console and tunnel
         env:
           CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
+          CONTROL_TOKEN: ${{ secrets.CONTROL_TOKEN }}
         run: |
-          cloudflared tunnel --no-autoupdate run \
-            --token "$CF_TUNNEL_TOKEN" > /tmp/cloudflared.log 2>&1 &
-          sleep 12
-          grep -iE "registered|connection|error" /tmp/cloudflared.log | tail -10 || true
-          echo "::notice title=VNC ready::https://${HOSTNAME_VNC}/vnc.html?autoconnect=1&resize=remote"
-
-      - name: Hold session open
-        run: |
-          echo "Open: https://${HOSTNAME_VNC}/vnc.html?autoconnect=1&resize=remote"
-          echo "Authenticate with Cloudflare Access, then enter the VNC password."
-          echo "Cancel this workflow run from the Actions UI when you are done."
-          MINUTES=${{ inputs.minutes }}
-          if [ "$MINUTES" -gt 345 ]; then
-            MINUTES=345
-            echo "Clamped to 345 min to stay under the 6 hour job limit"
-          fi
-          echo "Session will hold for ${MINUTES} minutes"
-          END=$(( $(date +%s) + MINUTES * 60 ))
-          TICK=0
-          while [ "$(date +%s)" -lt "$END" ]; do
-            sleep 60
-            if ! kill -0 "$(cat /tmp/chrome.pid)" 2>/dev/null; then
-              echo "::error::Chrome died"
-              exit 1
-            fi
-            TABS=$(curl -s http://127.0.0.1:9222/json/list | grep -c '"type": "page"' || echo 0)
-            LEFT=$(( (END - $(date +%s)) / 60 ))
-            echo "[$(date -u +%H:%M:%S)] alive | tabs=${TABS} | ${LEFT} min left"
-
-            # Every 5 minutes, read every tab over CDP. This never navigates,
-            # so a battle in progress is untouched, and it captures the A/B
-            # panes that only exist while the session is live.
-            TICK=$((TICK + 1))
-            if [ $((TICK % 5)) -eq 0 ]; then
-              node scripts/snapshot.js || echo "snapshot failed, continuing"
-            fi
+          node server/index.cjs > /tmp/console.log 2>&1 &
+          echo $! > /tmp/console.pid
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:6080/healthz >/dev/null; then break; fi
+            sleep 1
           done
-
-      # Must run while Chrome is still alive, otherwise there is nothing to read.
-      - name: Final snapshot before shutdown
-        if: always()
-        continue-on-error: true
-        run: node scripts/snapshot.js || true
-
-      - name: Shut Chrome down cleanly and save profile
+          curl -fsS http://127.0.0.1:6080/healthz
+          cloudflared tunnel --no-autoupdate run --token "$CF_TUNNEL_TOKEN" > /tmp/cloudflared.log 2>&1 &
+          for i in $(seq 1 45); do
+            if grep -q 'Registered tunnel connection' /tmp/cloudflared.log; then break; fi
+            sleep 1
+          done
+          grep -q 'Registered tunnel connection' /tmp/cloudflared.log
+          echo "### Console ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "[Open dashboard](https://${HOSTNAME_VNC}/)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Duration: ${SESSION_MINUTES} minutes total, including setup and backup." >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify live console, tabs, login indicators and VNC transport
+        run: node scripts/verify-console.cjs
+      - name: Publish readiness report
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-readiness
+          path: /tmp/console-readiness.json
+          retention-days: 3
+      - name: Keep session alive until deadline or dashboard stop
+        run: node scripts/hold-session.cjs
+      - name: Close Chrome and encrypt profile
+        id: backup
         if: always()
         env:
           PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
-        run: |
-          pkill -f cloudflared || true
-          pkill -f x11vnc || true
-          kill -TERM "$(cat /tmp/chrome.pid)" 2>/dev/null || true
-          for i in $(seq 1 30); do
-            kill -0 "$(cat /tmp/chrome.pid)" 2>/dev/null || break
-            sleep 1
-          done
-          cd /home/runner
-          : > /tmp/keep.txt
-          # Cookies alone are not enough. Single page apps like arena.ai keep
-          # their session token in localStorage or IndexedDB, so those stores
-          # have to travel with the profile or the site login is lost every
-          # cycle even though the Google login survives.
-          for p in \
-            "chrome-profile/Local State" \
-            "chrome-profile/Default/Cookies" \
-            "chrome-profile/Default/Preferences" \
-            "chrome-profile/Default/Login Data" \
-            "chrome-profile/Default/Web Data" \
-            "chrome-profile/Default/Network" \
-            "chrome-profile/Default/Local Storage" \
-            "chrome-profile/Default/Session Storage" \
-            "chrome-profile/Default/IndexedDB" \
-            "chrome-profile/Default/Service Worker/Database"
-          do
-            [ -e "$p" ] && echo "$p" >> /tmp/keep.txt
-          done
-          echo "--- files kept ---"; cat /tmp/keep.txt
-          tar -czf /tmp/profile.tar.gz -T /tmp/keep.txt
-          gpg --batch --yes --quiet --symmetric --cipher-algo AES256 \
-            --passphrase "$PROFILE_PASSPHRASE" \
-            -o /tmp/profile.tar.gz.gpg /tmp/profile.tar.gz
-          echo "Encrypted profile size:"; du -sh /tmp/profile.tar.gz.gpg
-
+        run: bash scripts/profile.sh save
       - name: Save Chrome profile
-        id: savecache
-        if: always()
+        if: always() && steps.backup.outputs.ready == 'true'
         uses: actions/cache/save@v4
         with:
           path: /tmp/profile.tar.gz.gpg
-          key: chrome-profile-${{ github.run_id }}
-
-      - name: Confirm the profile really was saved
-        if: always()
+          key: chrome-profile-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify backup exists
+        if: always() && steps.backup.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          KEY: chrome-profile-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          if gh cache list --key "chrome-profile-${{ github.run_id }}" \
-               --repo "${{ github.repository }}" | grep -q chrome-profile; then
-            echo "Profile cache stored:"
-            gh cache list --key "chrome-profile-${{ github.run_id }}" --repo "${{ github.repository }}"
-          else
-            echo "::error::Profile cache was NOT stored - the session state is lost"
-            exit 1
-          fi
-
-      - name: Prune old profile caches
-        if: always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh cache list --key chrome-profile- --limit 50 --order asc --sort created_at \
-            --repo "${{ github.repository }}" --json id,key -q '.[].key' \
-            | grep -v "chrome-profile-${{ github.run_id }}" \
-            | while read -r k; do
-                echo "deleting $k"
-                gh cache delete "$k" --repo "${{ github.repository }}" || true
-              done
-
-      - name: Upload snapshots
-        if: always()
+          gh cache list --key "$KEY" --json key --jq '.[].key' | grep -Fx "$KEY"
+          echo "### Encrypted profile saved and verified" >> "$GITHUB_STEP_SUMMARY"
+      - name: Fallback encrypted backup
+        if: always() && steps.backup.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: session-snapshots
-          path: /tmp/snapshots
-          if-no-files-found: warn
-
-      - name: Tunnel log tail
-        if: always()
-        run: tail -30 /tmp/cloudflared.log || true
+          name: encrypted-chrome-profile
+          path: /tmp/profile.tar.gz.gpg
+          retention-days: 7
+      - name: Service logs
+        if: failure()
+        run: |
+          tail -30 /tmp/console.log || true
+          tail -20 /tmp/cloudflared.log || true

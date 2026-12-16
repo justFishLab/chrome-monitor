@@ -1,0 +1,39 @@
+name: console-runner-scheduler
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: console-scheduler
+  cancel-in-progress: false
+jobs:
+  schedule:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch when configured and no session is active
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCHEDULE: ${{ vars.CHROME_SCHEDULE }}
+          REPO: ${{ github.repository }}
+        run: |
+          node - <<'JS'
+          const cfg=JSON.parse(process.env.SCHEDULE||'{"hours":[],"minutes":360}');
+          const hour=new Date().getUTCHours();
+          if(!Array.isArray(cfg.hours)||!cfg.hours.includes(hour)){console.log('No session scheduled for this UTC hour.');process.exit(0);}
+          if(!Number.isInteger(cfg.minutes)||cfg.minutes<15||cfg.minutes>360)throw new Error('Invalid scheduled duration');
+          const base=`https://api.github.com/repos/${process.env.REPO}`;
+          const headers={Authorization:`Bearer ${process.env.GH_TOKEN}`,Accept:'application/vnd.github+json','Content-Type':'application/json'};
+          (async()=>{
+            const get=await fetch(`${base}/actions/workflows/vnc-session.yml/runs?per_page=100`,{headers});
+            if(!get.ok)throw new Error(`List runs: ${get.status}`);
+            const {workflow_runs}=await get.json();
+            if(workflow_runs.some(r=>r.status!=='completed')){console.log('Session active or pending. Skipping.');return;}
+            const r=await fetch(`${base}/actions/workflows/vnc-session.yml/dispatches`,{method:'POST',headers,body:JSON.stringify({ref:'main',inputs:{minutes:String(cfg.minutes)}})});
+            if(!r.ok)throw new Error(`Dispatch: ${r.status}`);
+            console.log('Scheduled session dispatched.');
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS

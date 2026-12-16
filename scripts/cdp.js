@@ -3,7 +3,8 @@ const WebSocket = require("ws");
 const HOST = process.env.CDP_HOST || "127.0.0.1:9222";
 
 async function http(path, method = "GET") {
-  const res = await fetch(`http://${HOST}${path}`, { method });
+  const res = await fetch(`http://${HOST}${path}`, { method, signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`CDP HTTP ${res.status}`);
   const text = await res.text();
   try {
     return JSON.parse(text);
@@ -22,19 +23,27 @@ class Session {
       const slot = this.pending.get(msg.id);
       if (!slot) return;
       this.pending.delete(msg.id);
+      clearTimeout(slot.timer);
       if (msg.error) slot.reject(new Error(JSON.stringify(msg.error)));
       else slot.resolve(msg.result);
+    });
+    ws.on("close", () => {
+      for (const slot of this.pending.values()) {
+        clearTimeout(slot.timer);
+        slot.reject(new Error("CDP disconnected"));
+      }
+      this.pending.clear();
     });
   }
 
   send(method, params = {}) {
     const id = ++this.id;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.pending.delete(id)) reject(new Error(`timeout: ${method}`));
-      }, 20000);
+      }, 8000);
+      this.pending.set(id, { resolve, reject, timer });
+      this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
 
@@ -45,7 +54,7 @@ class Session {
 
 function connect(url) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, { maxPayload: 256 * 1024 * 1024 });
+    const ws = new WebSocket(url, { maxPayload: 256 * 1024 * 1024, handshakeTimeout: 5000 });
     ws.on("open", () => resolve(new Session(ws)));
     ws.on("error", reject);
   });

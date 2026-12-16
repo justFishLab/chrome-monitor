@@ -1,33 +1,86 @@
-# chrome-monitor
+# Justfish Chrome Console
 
-Persistent Chrome session for monitoring ~20 tabs whose state is **not reproducible from a URL**.
+Dashboard **Vite + React + TypeScript + Tailwind CSS**, berjalan di GitHub-hosted runner bersama Chrome, Xvfb, VNC dan Cloudflare Tunnel.
 
-## Why this exists
+**Dashboard:** https://vnc.justfish.dpdns.org/
 
-The tabs being monitored are reached through in-app navigation that never changes the URL.
-That means the browser process can never be restarted without losing the state, so the
-design goal is: **keep one Chrome process alive, read from it over CDP, never navigate.**
+## Jalankan lewat website GitHub
 
-## Phase 1 proof of concept
+1. Buka [Actions → chrome-vnc-session](https://github.com/mode2ru1-code/chrome-monitor/actions/workflows/vnc-session.yml).
+2. Klik **Run workflow**, pilih branch **main**.
+3. Isi **minutes**: 15–360, default **360**. Ini budget total sejak setup dimulai. Delapan menit terakhir disisihkan untuk shutdown dan backup sebelum batas keras 6 jam GitHub.
+4. `extra_urls` opsional: URL HTTP/HTTPS tambahan, pisahkan dengan spasi. Google dan Arena selalu dibuka.
+5. Klik tombol hijau **Run workflow**. Tunggu langkah **Start console and tunnel** selesai.
+6. Buka domain dashboard, masuk melalui Cloudflare Access.
 
-`.github/workflows/poc.yml` validates the core hypothesis:
+**Error 1033** berarti tunnel tidak aktif: periksa job di GitHub. Redirect Access 302 hanya membuktikan halaman login Access aktif, bukan kesehatan runner.
 
-| Question | How it is tested |
-| --- | --- |
-| Can Chrome run headful on a GitHub runner? | Xvfb `:99` + real `google-chrome` |
-| Can we reach it without navigating? | CDP on `:9222`, `Runtime.evaluate` only |
-| Does live JS state survive? | Each tab is stamped with `window.__poc` + `performance.timeOrigin` |
-| Does Chrome discard background tabs? | Soak test, then re-verify every stamp |
-| **Does Chrome survive VNC shutdown?** | `x11vnc`/`websockify` are killed, then every stamp is re-verified |
-| Is the profile portable between runs? | `--password-store=basic`, cookie store is tarred and measured |
+## Fitur dashboard
 
-A stamp that disappears means the tab reloaded, which is exactly the failure this
-project has to avoid.
+- Statistik realtime (SSE, setiap 2 detik): penggunaan CPU, logical threads, core yang terlihat oleh VM, RAM, disk, load average, hostname, waktu sesi.
+- Input URL membuat **tab baru** lewat CDP.
+- Setiap tab memiliki kartu, judul, URL, ID dan runtime sejak pertama terdeteksi console. Navigasi dalam tab tidak mereset runtime; ini bukan waktu percakapan Arena.
+- **Open tab in VNC** memfokuskan tab yang sudah ada, tanpa reload, lalu membuka viewer. Masukkan password VNC yang telah disiapkan.
+- VNC adalah **satu desktop bersama**, bukan satu desktop terpisah per kartu. Tutup viewer untuk memutus tampilan; Chrome tetap hidup.
+- **Periksa login** membaca indikator UI Google/Arena tanpa menampilkan nilai cookie. Jika hasil belum terkonfirmasi, periksa melalui VNC.
+- **Runner & schedule**: ubah budget sesi aktif, antrekan runner berikutnya, atau simpan jadwal UTC.
+- **Simpan profil & akhiri sesi** melakukan shutdown teratur dan mencadangkan profil. Lebih baik daripada tombol Cancel GitHub yang dapat membatasi waktu cleanup.
 
-## Known constraints
+## Jadwal dan runner berikutnya
 
-- GitHub-hosted runners terminate every job at **6 hours**, and the disk is ephemeral.
-- Caching the profile preserves the Google login, but **not** live tab state.
-- `--password-store=basic` is mandatory: without a keyring the cookie encryption key
-  is regenerated each run and the cached login becomes unreadable.
-- Any cached profile holds live Google cookies and must be encrypted and kept private.
+Dashboard menyimpan pilihan jam/durasi di repository variable `CHROME_SCHEDULE` menggunakan secret `CONTROL_TOKEN` (token GitHub yang bisa mengubah Actions variables dan dispatch workflow di repo ini).
+
+Workflow `console-runner-scheduler` berjalan setiap jam pada menit **:17 UTC**. Jika jam itu dipilih dan tidak ada session run aktif/pending, ia memulai runner baru. Jadwal tetap berfungsi saat dashboard mati. Kosongkan pilihan jam untuk mematikannya. Jadwal **nonaktif secara default**.
+
+- Contoh 00, 06, 12, 18 berarti pemeriksaan 00:17, 06:17, 12:17, 18:17 UTC. WIB = UTC+7.
+- GitHub dapat menunda scheduled workflows. Jadwal yang bertemu sesi aktif dilewati.
+- **Antrekan runner** mengirim workflow dispatch, dengan concurrency group yang sama. Runner baru menunggu sesi aktif selesai. GitHub hanya menyimpan satu pending run pada group ini; permintaan antrean baru dapat mengganti yang pending.
+- Pergantian runner memiliki downtime instalasi. Dashboard mati selama pergantian.
+- Cookie/site storage dipulihkan; **state tab/JS dalam RAM tidak berpindah antar-mesin**. Sesi login tetap bisa kedaluwarsa atau meminta verifikasi ulang dari situs.
+
+## Profile persistence
+
+`PROFILE_PASSPHRASE` mengenkripsi profil sebelum diunggah. Backup menyertakan seluruh profil kecuali cache disposable dan lock. Chrome dihentikan sebelum pengarsipan; gagal berhenti bersih berarti backup ditolak.
+
+Cache memakai key unik `chrome-profile-<run_id>-<attempt>` dan dipulihkan melalui prefix terbaru. Step **Verify backup exists** mengecek cache benar-benar ada. Artifact **encrypted-chrome-profile** menjadi salinan pemulihan selama 7 hari. Backup lama tidak dihapus sebelum pengganti terverifikasi. Cache tetap mengikuti batas/eviction GitHub; bukan penyimpanan permanen.
+
+Portabilitas cookie uji telah diuji lintas runner. Itu tidak menjamin semua sesi Google/Arena diterima selamanya. `--password-store=basic` dipakai konsisten di Linux; arsip tetap dienkripsi dengan passphrase terpisah.
+
+Jika cache sudah dieviction, unduh artifact terenkripsi terbaru dari run sebelumnya dan simpan ulang sebagai cache atau restore secara manual sebelum memulai Chrome. Jangan ganti passphrase sebelum semua backup lama dipindahkan.
+
+## Konfigurasi domain dan secrets
+
+Cloudflare named tunnel tetap mengarah ke **HTTP `localhost:6080`**. Domain tidak perlu diubah:
+
+```
+Cloudflare Access → Cloudflare Tunnel → console :6080
+                                       ├─ /            Vite build
+                                       ├─ /api/*      system + CDP controls
+                                       └─ /novnc/*    HTTP/WebSocket proxy :6081 → VNC :5900
+Chrome CDP :9222 / Xvfb :99 (lokal)
+```
+
+Repository secrets:
+
+| Secret | Fungsi |
+|---|---|
+| `CF_TUNNEL_TOKEN` | Connector named tunnel |
+| `VNC_PASSWORD` | Password VNC (8 karakter signifikan) |
+| `PROFILE_PASSPHRASE` | Enkripsi backup profil; pertahankan nilainya |
+| `CONTROL_TOKEN` | Ubah jadwal repository variable / dispatch runner berikutnya |
+
+Token kontrol hanya ada di backend. Endpoint mutasi memakai token anti-CSRF, sedangkan identitas pengguna dikontrol Cloudflare Access pada seluruh hostname.
+
+## Development dan checks
+
+```sh
+npm ci
+npm test
+npm run build
+npm start                 # backend + build, 127.0.0.1:6080
+npm run dev              # Vite dev server; proxy API ke backend
+```
+
+Backend menampilkan status disconnected jika Chrome lokal tidak ada. Untuk koneksi penuh, sediakan Chrome CDP :9222 dan noVNC :6081.
+
+Workflow menjalankan smoke test terhadap mesin asli: telemetry, create/activate tab sementara, halaman noVNC dan handshake WebSocket RFB. Hasil serta indikator login dipublikasikan sebagai artifact **console-readiness** sebelum sesi idle. Probe tidak memuat ulang tab Google/Arena pengguna.
