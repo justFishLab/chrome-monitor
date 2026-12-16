@@ -128,10 +128,11 @@ app.post('/api/login-check', async (req,res) => {
 });
 app.get('/healthz',(req,res) => res.json({ ok:true }));
 app.use('/novnc', (req,res) => { req.url = req.originalUrl.replace(/^\/novnc/,'') || '/'; proxy.web(req,res); });
-app.get('/vnc.html',(req,res) => res.redirect('/novnc/vnc.html?autoconnect=1&resize=scale&path=novnc/websockify'));
+app.get('/vnc.html',(req,res) => res.redirect('/novnc/vnc.html?autoconnect=1&resize=scale&host=&port=&path=%2Fnovnc%2Fwebsockify'));
 proxy.on('error', (_err,_req,res) => { if(res?.writeHead) { res.writeHead(502); res.end('VNC belum tersedia.'); } else res?.destroy(); });
 server.on('upgrade',(req,socket,head) => {
-  if (req.url.split('?')[0] !== '/novnc/websockify') return socket.destroy();
+  // Accept the old relative URL too, for existing cached dashboard builds.
+  if (!['/novnc/websockify','/novnc/novnc/websockify'].includes(req.url.split('?')[0])) return socket.destroy();
   req.url = '/websockify'; proxy.ws(req,socket,head);
 });
 app.use(express.static(path.join(__dirname,'../dist')));

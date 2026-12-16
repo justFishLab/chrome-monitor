@@ -15,6 +15,8 @@ Dashboard **Vite + React + TypeScript + Tailwind CSS**, berjalan di GitHub-hoste
 
 **Error 1033** berarti tunnel tidak aktif: periksa job di GitHub. Redirect Access 302 hanya membuktikan halaman login Access aktif, bukan kesehatan runner.
 
+**noVNC “Failed to connect to server” pada dashboard versi awal:** gunakan [viewer dengan path absolut](https://vnc.justfish.dpdns.org/novnc/vnc.html?autoconnect=1&resize=scale&host=&port=&path=%2Fnovnc%2Fwebsockify). noVNC 1.6 menyelesaikan path relatif terhadap `/novnc/vnc.html`; path lama menggandakan `/novnc/`. Tombol pada build terbaru memakai path absolut dan menghapus override host/port lama. Tautan ini dapat dipakai pada runner lama tanpa me-restart Chrome.
+
 ## Fitur dashboard
 
 - Statistik realtime (SSE, setiap 2 detik): penggunaan CPU, logical threads, core yang terlihat oleh VM, RAM, disk, load average, hostname, waktu sesi.
@@ -83,4 +85,4 @@ npm run dev              # Vite dev server; proxy API ke backend
 
 Backend menampilkan status disconnected jika Chrome lokal tidak ada. Untuk koneksi penuh, sediakan Chrome CDP :9222 dan noVNC :6081.
 
-Workflow menjalankan smoke test terhadap mesin asli: telemetry, create/activate tab sementara, halaman noVNC dan handshake WebSocket RFB. Hasil serta indikator login dipublikasikan sebagai artifact **console-readiness** sebelum sesi idle. Probe tidak memuat ulang tab Google/Arena pengguna.
+Workflow menjalankan smoke test terhadap mesin asli: telemetry, create/activate tab sementara, halaman noVNC dan handshake WebSocket RFB. Tes browser Playwright juga membuka iframe dari tombol dashboard, mengisi password VNC, dan memastikan framebuffer terhubung serta terlihat. Hasil serta indikator login dipublikasikan sebagai artifact **console-readiness** sebelum sesi idle. Probe tidak memuat ulang tab Google/Arena pengguna.

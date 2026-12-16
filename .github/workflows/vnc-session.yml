@@ -94,6 +94,11 @@ jobs:
           echo "Duration: ${SESSION_MINUTES} minutes total, including setup and backup." >> "$GITHUB_STEP_SUMMARY"
       - name: Verify live console, tabs, login indicators and VNC transport
         run: node scripts/verify-console.cjs
+      - name: Verify actual noVNC browser and password authentication
+        env:
+          VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
+          CHROME_EXECUTABLE: /usr/bin/google-chrome
+        run: node scripts/verify-vnc-browser.cjs
       - name: Publish readiness report
         uses: actions/upload-artifact@v4
         with:

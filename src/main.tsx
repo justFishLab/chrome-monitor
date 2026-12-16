@@ -8,7 +8,9 @@ type Status = { connected:boolean; error:string; timestamp:number; tabs:Tab[]; m
 type Config = { csrf:string; repo:string; runId?:string; canSchedule:boolean; profileRestored:boolean };
 const bytes = (n:number) => `${(n / 1024 ** 3).toFixed(1)} GB`;
 const duration = (ms:number) => { const s=Math.max(0,Math.floor(ms/1000)); return `${String(Math.floor(s/3600)).padStart(2,'0')}:${String(Math.floor(s/60)%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`; };
-const vncUrl='/novnc/vnc.html?autoconnect=1&resize=scale&path=novnc/websockify';
+// noVNC 1.6 resolves path relative to vnc.html when host is empty.
+// Explicit empty host/port also override stale settings from older viewers.
+const vncUrl='/novnc/vnc.html?autoconnect=1&resize=scale&host=&port=&path=%2Fnovnc%2Fwebsockify';
 
 function App() {
   const [config,setConfig]=useState<Config>();
