@@ -65,7 +65,12 @@ jobs:
           done
 
       - name: Map the pages
-        run: node scripts/map-arena.js ${{ inputs.urls }}
+        # URLs go through an env var on purpose: query strings contain "&",
+        # and interpolating them straight into the command line makes bash
+        # treat it as a background operator and truncate the arguments.
+        env:
+          URLS: ${{ inputs.urls }}
+        run: node scripts/map-arena.js $URLS
 
       - uses: actions/upload-artifact@v4
         if: always()
