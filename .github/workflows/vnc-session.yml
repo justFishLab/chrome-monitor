@@ -98,7 +98,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: console-readiness
-          path: /tmp/console-readiness.json
+          path: |
+            /tmp/console-readiness.json
+            /tmp/arena-login-check.png
           retention-days: 3
       - name: Keep session alive until deadline or dashboard stop
         run: node scripts/hold-session.cjs

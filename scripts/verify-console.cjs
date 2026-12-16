@@ -27,7 +27,14 @@ async function main(){
       await new Promise(resolve=>setTimeout(resolve,3000));
     }
     if(cfg.canSchedule) assert.equal((await fetch(`${origin}/api/schedule`)).status,200);
-    const report={verifiedAt:new Date().toISOString(),restored:cfg.profileRestored,metrics:true,createTab:true,activateTab:true,vncRfbHandshake:true,scheduleReadable:cfg.canSchedule,loginIndicators};
+    const arenaPage=(await cdp.pages()).find(t=>{try{return new URL(t.url).hostname==='arena.ai';}catch{return false;}});
+    let arenaView=null;
+    if(arenaPage && loginIndicators.arena.startsWith('Belum terkonfirmasi')) {
+      arenaView=await cdp.evaluate(arenaPage,`({title:document.title,loggedOut:!!document.querySelector('[data-testid="logged-out-homepage"]'),buttons:[...document.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')||b.innerText).filter(Boolean).slice(0,20)})`);
+      const pageSession=await cdp.attach(arenaPage);
+      try { const {data}=await pageSession.send('Page.captureScreenshot',{format:'png'});fs.writeFileSync('/tmp/arena-login-check.png',Buffer.from(data,'base64')); } finally {pageSession.close();}
+    }
+    const report={verifiedAt:new Date().toISOString(),restored:cfg.profileRestored,metrics:true,createTab:true,activateTab:true,vncRfbHandshake:true,scheduleReadable:cfg.canSchedule,loginIndicators,arenaView};
     fs.writeFileSync('/tmp/console-readiness.json',JSON.stringify(report,null,2));
     console.log(JSON.stringify(report,null,2));
   } finally {
