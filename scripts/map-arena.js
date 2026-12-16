@@ -79,6 +79,17 @@ const PROBE = `(() => {
     title: document.title,
     viewport: { w: window.innerWidth, h: window.innerHeight },
     bodyTextHead: (document.body.innerText || '').trim().slice(0, 600),
+    loggedIn: !/Sign up for free/i.test(document.body.innerText || ''),
+    links: Array.from(new Set(Array.from(document.querySelectorAll('a[href]'))
+      .map(a => a.getAttribute('href'))
+      .filter(h => h && !/^(https?:\\/\\/(?!arena\\.ai)|mailto:|#)/.test(h)))).slice(0, 60),
+    buttons: Array.from(document.querySelectorAll('button'))
+      .map(b => (b.innerText || b.getAttribute('aria-label') || '').trim())
+      .filter(Boolean).slice(0, 40),
+    inputs: Array.from(document.querySelectorAll('textarea,input[type=text]'))
+      .map(el => ({ tag: el.tagName.toLowerCase(), id: el.id || null,
+                    testid: el.getAttribute('data-testid') || null,
+                    placeholder: el.getAttribute('placeholder') || null })),
     testids: Array.from(new Set(all.map(e => e.getAttribute('data-testid')).filter(Boolean))).slice(0, 60),
     roles: Array.from(new Set(all.map(e => e.getAttribute('role')).filter(Boolean))).slice(0, 40),
     headings: Array.from(document.querySelectorAll('h1,h2,h3'))
@@ -134,6 +145,10 @@ async function main() {
 
     console.log(`  final url : ${data.url}`);
     console.log(`  title     : ${data.title}`);
+    console.log(`  LOGGED IN : ${data.loggedIn ? "YES" : "NO"}`);
+    console.log(`  links     : ${data.links.join(" ")}`);
+    console.log(`  buttons   : ${data.buttons.join(" | ")}`);
+    console.log(`  inputs    : ${JSON.stringify(data.inputs)}`);
     console.log(`  data-testid found: ${data.testids.length}`);
     if (data.testids.length) console.log(`    ${data.testids.join(", ")}`);
     console.log(`  headings  : ${data.headings.length}`);
