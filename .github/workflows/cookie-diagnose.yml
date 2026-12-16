@@ -1,0 +1,176 @@
+name: cookie-diagnose
+
+# The portability test failed with "0 cookies" even though the DB file crossed
+# the job boundary intact. This workflow inspects the SQLite rows directly on
+# both sides to find out whether the rows are lost in transit, dropped by
+# Chrome on load, or present but undecryptable.
+
+on:
+  workflow_dispatch:
+
+env:
+  PROFILE: /home/runner/chrome-profile
+  KEY: cookie-diag
+
+jobs:
+  write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DISPLAY: ":99"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb sqlite3
+          npm install ws --no-save --silent
+
+      - name: Start Chrome
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
+          sleep 3
+          mkdir -p "$PROFILE"
+          google-chrome \
+            --user-data-dir="$PROFILE" \
+            --password-store=basic \
+            --remote-debugging-port=9222 \
+            --no-first-run --no-default-browser-check \
+            --no-sandbox --disable-dev-shm-usage \
+            about:blank > /tmp/chrome.log 2>&1 &
+          echo $! > /tmp/chrome.pid
+
+      - name: Set cookie
+        run: node scripts/cookie-test.js set "run-${{ github.run_id }}"
+
+      - name: Stop Chrome
+        run: |
+          kill -TERM "$(cat /tmp/chrome.pid)" 2>/dev/null || true
+          for i in $(seq 1 30); do
+            kill -0 "$(cat /tmp/chrome.pid)" 2>/dev/null || break
+            sleep 1
+          done
+
+      - name: Inspect cookie DB on the WRITE side
+        run: |
+          echo "--- all profile files ---"
+          find "$PROFILE" -maxdepth 3 -type f | sort
+          DB="$PROFILE/Default/Cookies"
+          echo "--- sqlite rows ---"
+          sqlite3 "$DB" "SELECT host_key, name, length(encrypted_value), is_secure, has_expires FROM cookies;"
+          echo "--- meta ---"
+          sqlite3 "$DB" "SELECT * FROM meta;"
+          echo "--- md5 ---"
+          md5sum "$DB" "$PROFILE/Local State"
+          echo "--- OSCrypt hints in Local State ---"
+          python3 -c "
+import json
+d=json.load(open('$PROFILE/Local State'))
+print('os_crypt keys:', list(d.get('os_crypt', {}).keys()) or 'NONE')
+"
+
+      - name: Pack profile
+        env:
+          PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
+        run: |
+          cd /home/runner
+          tar -czf /tmp/p.tar.gz \
+            "chrome-profile/Local State" \
+            "chrome-profile/Default/Cookies" \
+            "chrome-profile/Default/Preferences"
+          gpg --batch --yes --quiet --symmetric --cipher-algo AES256 \
+            --passphrase "$PROFILE_PASSPHRASE" -o /tmp/p.tar.gz.gpg /tmp/p.tar.gz
+
+      - uses: actions/cache/save@v4
+        with:
+          path: /tmp/p.tar.gz.gpg
+          key: ${{ env.KEY }}-${{ github.run_id }}
+
+  read:
+    needs: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DISPLAY: ":99"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb sqlite3
+          npm install ws --no-save --silent
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: /tmp/p.tar.gz.gpg
+          key: ${{ env.KEY }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      - name: Unpack and inspect BEFORE Chrome starts
+        env:
+          PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
+        run: |
+          gpg --batch --yes --quiet --passphrase "$PROFILE_PASSPHRASE" \
+            --decrypt /tmp/p.tar.gz.gpg > /tmp/p.tar.gz
+          tar -xzf /tmp/p.tar.gz -C /home/runner
+          DB="$PROFILE/Default/Cookies"
+          echo "--- md5 (must match write side) ---"
+          md5sum "$DB" "$PROFILE/Local State"
+          echo "--- sqlite rows BEFORE Chrome touches it ---"
+          sqlite3 "$DB" "SELECT host_key, name, length(encrypted_value) FROM cookies;"
+          cp "$DB" /tmp/cookies-before.db
+
+      - name: Start Chrome on restored profile
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
+          sleep 3
+          google-chrome \
+            --user-data-dir="$PROFILE" \
+            --password-store=basic \
+            --remote-debugging-port=9222 \
+            --no-first-run --no-default-browser-check \
+            --no-sandbox --disable-dev-shm-usage \
+            --enable-logging=stderr --v=1 \
+            about:blank > /tmp/chrome.log 2>&1 &
+          echo $! > /tmp/chrome.pid
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:9222/json/version >/dev/null && break
+            sleep 1
+          done
+          sleep 10
+
+      - name: Force a real request to example.com to trigger cookie load
+        run: |
+          node -e "
+          const cdp = require('./scripts/cdp');
+          (async () => {
+            const b = await cdp.browser();
+            await b.send('Target.createTarget', { url: 'https://example.com/' });
+            b.close();
+          })();
+          "
+          sleep 10
+
+      - name: Ask Chrome for cookies
+        continue-on-error: true
+        run: node scripts/cookie-test.js check "run-${{ github.run_id }}"
+
+      - name: Inspect cookie DB AFTER Chrome ran
+        if: always()
+        run: |
+          DB="$PROFILE/Default/Cookies"
+          echo "--- sqlite rows AFTER ---"
+          sqlite3 "$DB" "SELECT host_key, name, length(encrypted_value) FROM cookies;" || true
+          echo "--- did Chrome rewrite the file? ---"
+          md5sum "$DB" /tmp/cookies-before.db
+          echo "--- chrome log: cookie/crypt related ---"
+          grep -iE "cookie|crypt|keyring|password_store|sqlite" /tmp/chrome.log | head -40 || echo "(nothing)"
+
+      - name: Clean up
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh cache delete "${{ env.KEY }}-${{ github.run_id }}" --repo "${{ github.repository }}" || true
