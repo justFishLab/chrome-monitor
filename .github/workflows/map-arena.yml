@@ -1,0 +1,75 @@
+name: map-arena
+
+# Maps the real DOM of arena.ai so the monitor can target the Model A and
+# Model B panes with actual selectors instead of guesses. Runs a headful
+# Chrome, because arena.ai sits behind Cloudflare bot protection.
+
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: "Space separated URLs to map"
+        default: "https://arena.ai/ https://arena.ai/text/side-by-side?model_a=kimi-k2.5-thinking&model_b=claude-fable-5.1-high"
+
+jobs:
+  map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DISPLAY: ":99"
+      PROFILE: /home/runner/chrome-profile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          npm install ws --no-save --silent
+
+      - name: Reuse the logged-in profile if one exists
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/profile.tar.gz.gpg
+          key: chrome-profile
+
+      - name: Unpack profile
+        env:
+          PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
+        run: |
+          mkdir -p "$PROFILE"
+          if [ -f /tmp/profile.tar.gz.gpg ]; then
+            gpg --batch --yes --quiet --passphrase "$PROFILE_PASSPHRASE" \
+              --decrypt /tmp/profile.tar.gz.gpg > /tmp/profile.tar.gz
+            tar -xzf /tmp/profile.tar.gz -C /home/runner
+            echo "Using cached profile (may carry a logged-in session)"
+          else
+            echo "No cached profile, mapping as an anonymous visitor"
+          fi
+
+      - name: Start Chrome
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
+          sleep 3
+          google-chrome \
+            --user-data-dir="$PROFILE" \
+            --password-store=basic \
+            --remote-debugging-port=9222 \
+            --no-first-run --no-default-browser-check \
+            --no-sandbox --disable-dev-shm-usage \
+            --window-size=1920,1080 \
+            about:blank > /tmp/chrome.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:9222/json/version >/dev/null && break
+            sleep 1
+          done
+
+      - name: Map the pages
+        run: node scripts/map-arena.js ${{ inputs.urls }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arena-map
+          path: /tmp/arena-map
+          if-no-files-found: warn
