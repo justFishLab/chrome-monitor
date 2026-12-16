@@ -14,6 +14,11 @@ concurrency:
   group: chrome-session
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  # Needed to prune old profile caches; without it gh cache delete gets a 403.
+  actions: write
+
 jobs:
   session:
     runs-on: ubuntu-latest
@@ -53,11 +58,16 @@ jobs:
           google-chrome --version
           cloudflared --version
 
+      # A fixed cache key cannot be overwritten, and the save step only emits a
+      # warning when it refuses, so a failed save looks green. Writing to a
+      # unique key every run and restoring by prefix avoids that trap entirely.
       - name: Restore Chrome profile
         uses: actions/cache/restore@v4
         with:
           path: /tmp/profile.tar.gz.gpg
-          key: chrome-profile
+          key: chrome-profile-${{ github.run_id }}
+          restore-keys: |
+            chrome-profile-
 
       - name: Unpack profile if present
         env:
@@ -198,19 +208,41 @@ jobs:
             -o /tmp/profile.tar.gz.gpg /tmp/profile.tar.gz
           echo "Encrypted profile size:"; du -sh /tmp/profile.tar.gz.gpg
 
-      - name: Delete previous profile cache
-        if: always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh cache delete chrome-profile --repo "${{ github.repository }}" || true
-
       - name: Save Chrome profile
+        id: savecache
         if: always()
         uses: actions/cache/save@v4
         with:
           path: /tmp/profile.tar.gz.gpg
-          key: chrome-profile
+          key: chrome-profile-${{ github.run_id }}
+
+      - name: Confirm the profile really was saved
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh cache list --key "chrome-profile-${{ github.run_id }}" \
+               --repo "${{ github.repository }}" | grep -q chrome-profile; then
+            echo "Profile cache stored:"
+            gh cache list --key "chrome-profile-${{ github.run_id }}" --repo "${{ github.repository }}"
+          else
+            echo "::error::Profile cache was NOT stored - the session state is lost"
+            exit 1
+          fi
+
+      - name: Prune old profile caches
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list --key chrome-profile- --limit 50 --order asc --sort created_at \
+            --repo "${{ github.repository }}" --json id,key -q '.[].key' \
+            | grep -v "chrome-profile-${{ github.run_id }}" \
+            | while read -r k; do
+                echo "deleting $k"
+                gh cache delete "$k" --repo "${{ github.repository }}" || true
+              done
 
       - name: Tunnel log tail
         if: always()

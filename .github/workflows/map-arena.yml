@@ -31,7 +31,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /tmp/profile.tar.gz.gpg
-          key: chrome-profile
+          key: chrome-profile-none
+          restore-keys: |
+            chrome-profile-
 
       - name: Unpack profile
         env:
