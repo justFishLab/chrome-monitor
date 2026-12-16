@@ -1,0 +1,130 @@
+name: chrome-session-poc
+
+on:
+  workflow_dispatch:
+    inputs:
+      tabs:
+        description: "How many tabs to open"
+        default: "20"
+      soak_seconds:
+        description: "Idle time to test background-tab discarding"
+        default: "60"
+
+jobs:
+  poc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DISPLAY: ":99"
+      PROFILE: /home/runner/chrome-profile
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb x11vnc novnc websockify net-tools
+          npm install ws --no-save --silent
+          google-chrome --version
+
+      - name: Start Xvfb
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp &
+          echo $! > /tmp/xvfb.pid
+          for i in $(seq 1 30); do
+            xdpyinfo -display :99 >/dev/null 2>&1 && break
+            sleep 1
+          done
+          xdpyinfo -display :99 | head -3
+
+      - name: Start Chrome
+        run: |
+          mkdir -p "$PROFILE"
+          google-chrome \
+            --user-data-dir="$PROFILE" \
+            --password-store=basic \
+            --remote-debugging-port=9222 \
+            --remote-allow-origins='*' \
+            --no-first-run \
+            --no-default-browser-check \
+            --no-sandbox \
+            --disable-dev-shm-usage \
+            --disable-background-timer-throttling \
+            --disable-backgrounding-occluded-windows \
+            --disable-renderer-backgrounding \
+            --disable-features=IntensiveWakeUpThrottling,HighEfficiencyModeAvailable \
+            --window-size=1920,1080 \
+            about:blank > /tmp/chrome.log 2>&1 &
+          echo $! > /tmp/chrome.pid
+          echo "Chrome PID $(cat /tmp/chrome.pid)"
+
+      - name: Open tabs and stamp live JS state
+        run: node scripts/poc.js open "${{ inputs.tabs }}"
+
+      - name: Verify baseline
+        run: node scripts/poc.js verify BASELINE
+
+      - name: Start VNC stack
+        run: |
+          x11vnc -display :99 -forever -shared -nopw -quiet -bg -rfbport 5900
+          sleep 2
+          websockify --web=/usr/share/novnc 6080 localhost:5900 > /tmp/websockify.log 2>&1 &
+          echo $! > /tmp/websockify.pid
+          sleep 3
+          echo "--- listening ports ---"
+          netstat -tlnp 2>/dev/null | grep -E '5900|6080|9222' || true
+          curl -sS -o /dev/null -w "noVNC HTTP status: %{http_code}\n" http://localhost:6080/vnc.html
+
+      - name: Verify tabs while VNC is attached
+        run: node scripts/poc.js verify WITH-VNC-ON
+
+      - name: Soak test (background tab discarding)
+        run: |
+          echo "Idling ${{ inputs.soak_seconds }}s to see if Chrome discards background tabs..."
+          sleep "${{ inputs.soak_seconds }}"
+
+      - name: Verify after soak
+        run: node scripts/poc.js verify AFTER-SOAK
+
+      - name: ">>> Kill VNC stack (the critical test) <<<"
+        run: |
+          pkill -f x11vnc || true
+          kill "$(cat /tmp/websockify.pid)" 2>/dev/null || true
+          sleep 3
+          echo "--- ports after VNC shutdown ---"
+          netstat -tlnp 2>/dev/null | grep -E '5900|6080|9222' || echo "(5900/6080 gone, 9222 should remain)"
+          if kill -0 "$(cat /tmp/chrome.pid)" 2>/dev/null; then
+            echo "RESULT: Chrome process is STILL ALIVE after VNC shutdown"
+          else
+            echo "RESULT: Chrome DIED when VNC stopped"
+            exit 1
+          fi
+
+      - name: Verify tabs after VNC is off
+        run: node scripts/poc.js verify AFTER-VNC-OFF
+
+      - name: Read tab content via CDP with no navigation
+        run: node scripts/poc.js read
+
+      - name: Graceful shutdown and profile portability check
+        run: |
+          kill -TERM "$(cat /tmp/chrome.pid)" 2>/dev/null || true
+          for i in $(seq 1 30); do
+            kill -0 "$(cat /tmp/chrome.pid)" 2>/dev/null || break
+            sleep 1
+          done
+          echo "--- cookie store present? ---"
+          find "$PROFILE" -name 'Cookies' -o -name 'Local State' | head
+          echo "--- profile size (full) ---"
+          du -sh "$PROFILE"
+          tar -czf /tmp/profile.tar.gz \
+            --exclude='*/Cache' --exclude='*/Code Cache' --exclude='*/GPUCache' \
+            --exclude='*/DawnGraphiteCache' --exclude='*/DawnWebGPUCache' \
+            -C "$(dirname "$PROFILE")" "$(basename "$PROFILE")"
+          echo "--- tarball size (what we would cache) ---"
+          du -sh /tmp/profile.tar.gz
+
+      - name: Chrome log tail
+        if: always()
+        run: tail -40 /tmp/chrome.log || true
