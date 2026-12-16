@@ -49,9 +49,25 @@ async function setCookie(value) {
 
 async function checkCookie(expected) {
   await waitForChrome();
-  const b = await cdp.browser();
-  const { cookies } = await b.send("Storage.getCookies");
-  b.close();
+
+  // Chrome loads the persistent cookie store lazily. Asking immediately after
+  // startup returns an empty list even when the data is on disk, so force a
+  // real request to the cookie's domain and then poll before judging.
+  {
+    const b = await cdp.browser();
+    await b.send("Target.createTarget", { url: "https://example.com/" });
+    b.close();
+  }
+
+  let cookies = [];
+  for (let attempt = 1; attempt <= 15; attempt++) {
+    const b = await cdp.browser();
+    ({ cookies } = await b.send("Storage.getCookies"));
+    b.close();
+    if (cookies.some((c) => c.name === COOKIE)) break;
+    console.log(`  attempt ${attempt}: cookie store still empty, waiting...`);
+    await sleep(2000);
+  }
 
   const found = cookies.find((c) => c.name === COOKIE);
 
