@@ -142,7 +142,10 @@ jobs:
           echo "Authenticate with Cloudflare Access, then enter the VNC password."
           echo "Cancel this workflow run from the Actions UI when you are done."
           MINUTES=${{ inputs.minutes }}
-          [ "$MINUTES" -gt 345 ] && MINUTES=345 && echo "Clamped to 345 min to stay under the 6 hour job limit"
+          if [ "$MINUTES" -gt 345 ]; then
+            MINUTES=345
+            echo "Clamped to 345 min to stay under the 6 hour job limit"
+          fi
           echo "Session will hold for ${MINUTES} minutes"
           END=$(( $(date +%s) + MINUTES * 60 ))
           while [ "$(date +%s)" -lt "$END" ]; do
