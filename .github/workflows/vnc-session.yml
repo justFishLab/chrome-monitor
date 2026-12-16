@@ -173,13 +173,21 @@ jobs:
           done
           cd /home/runner
           : > /tmp/keep.txt
+          # Cookies alone are not enough. Single page apps like arena.ai keep
+          # their session token in localStorage or IndexedDB, so those stores
+          # have to travel with the profile or the site login is lost every
+          # cycle even though the Google login survives.
           for p in \
             "chrome-profile/Local State" \
             "chrome-profile/Default/Cookies" \
             "chrome-profile/Default/Preferences" \
             "chrome-profile/Default/Login Data" \
             "chrome-profile/Default/Web Data" \
-            "chrome-profile/Default/Network"
+            "chrome-profile/Default/Network" \
+            "chrome-profile/Default/Local Storage" \
+            "chrome-profile/Default/Session Storage" \
+            "chrome-profile/Default/IndexedDB" \
+            "chrome-profile/Default/Service Worker/Database"
           do
             [ -e "$p" ] && echo "$p" >> /tmp/keep.txt
           done
