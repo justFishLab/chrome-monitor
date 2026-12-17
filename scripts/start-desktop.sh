@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp > /tmp/xvfb.log 2>&1 &
+Xvfb :99 -screen 0 1600x900x24 -nolisten tcp > /tmp/xvfb.log 2>&1 &
 for i in $(seq 1 30); do
   if xdpyinfo -display :99 >/dev/null 2>&1; then break; fi
   sleep 1
@@ -11,8 +11,8 @@ google-chrome --user-data-dir="$PROFILE" --password-store=basic \
   --remote-debugging-port=9222 --no-first-run --no-default-browser-check \
   --disable-dev-shm-usage --disable-background-timer-throttling \
   --disable-backgrounding-occluded-windows --disable-renderer-backgrounding \
-  --start-maximized --window-size=1920,1080 \
-  https://accounts.google.com/ https://arena.ai/ > /tmp/chrome.log 2>&1 &
+  --start-maximized --window-size=1600,900 \
+  https://arena.ai/ > /tmp/chrome.log 2>&1 &
 echo $! > /tmp/chrome.pid
 for i in $(seq 1 60); do
   if curl -fsS http://127.0.0.1:9222/json/version >/dev/null; then break; fi
