@@ -6,10 +6,10 @@ Dashboard **Vite + React + TypeScript + Tailwind CSS**, berjalan di GitHub-hoste
 
 ## Jalankan lewat website GitHub
 
-1. Buka [Actions → chrome-vnc-session](https://github.com/mode2ru1-code/chrome-monitor/actions/workflows/vnc-session.yml).
+1. Buka [Actions → chrome-vnc-session](https://github.com/justFishLab/chrome-monitor/actions/workflows/vnc-session.yml).
 2. Klik **Run workflow**, pilih branch **main**.
 3. Isi **minutes**: 15–360, default **360**. Ini budget total sejak setup dimulai. Delapan menit terakhir disisihkan untuk shutdown dan backup sebelum batas keras 6 jam GitHub.
-4. `extra_urls` opsional: URL HTTP/HTTPS tambahan, pisahkan dengan spasi. Google dan Arena selalu dibuka.
+4. `extra_urls` opsional: URL HTTP/HTTPS tambahan, pisahkan dengan spasi; setiap URL dibuka pada tab tersendiri. Arena dibuka otomatis; Google tidak. Tampilan memakai 1600×900. Background timer tetap tidak di-throttle agar tab aktif lebih responsif, dengan konsekuensi penggunaan CPU lebih tinggi.
 5. Klik tombol hijau **Run workflow**. Tunggu langkah **Start console and tunnel** selesai.
 6. Buka domain dashboard, masuk melalui Cloudflare Access.
 
