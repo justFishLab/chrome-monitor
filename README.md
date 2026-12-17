@@ -2,7 +2,7 @@
 
 Dashboard **Vite + React + TypeScript + Tailwind CSS**, berjalan di GitHub-hosted runner bersama Chrome, Xvfb, VNC dan Cloudflare Tunnel.
 
-**Dashboard:** https://vnc.justfish.dpdns.org/
+**Dashboard:** https://vnc1.justfish.dpdns.org/
 
 ## Jalankan lewat website GitHub
 
@@ -15,7 +15,7 @@ Dashboard **Vite + React + TypeScript + Tailwind CSS**, berjalan di GitHub-hoste
 
 **Error 1033** berarti tunnel tidak aktif: periksa job di GitHub. Redirect Access 302 hanya membuktikan halaman login Access aktif, bukan kesehatan runner.
 
-**noVNC “Failed to connect to server” pada dashboard versi awal:** gunakan [viewer dengan path absolut](https://vnc.justfish.dpdns.org/novnc/vnc.html?autoconnect=1&resize=scale&host=&port=&path=%2Fnovnc%2Fwebsockify). noVNC 1.6 menyelesaikan path relatif terhadap `/novnc/vnc.html`; path lama menggandakan `/novnc/`. Tombol pada build terbaru memakai path absolut dan menghapus override host/port lama. Tautan ini dapat dipakai pada runner lama tanpa me-restart Chrome.
+**noVNC “Failed to connect to server” pada dashboard versi awal:** gunakan [viewer dengan path absolut](https://vnc1.justfish.dpdns.org/novnc/vnc.html?autoconnect=1&resize=scale&host=&port=&path=%2Fnovnc%2Fwebsockify). noVNC 1.6 menyelesaikan path relatif terhadap `/novnc/vnc.html`; path lama menggandakan `/novnc/`. Tombol pada build terbaru memakai path absolut dan menghapus override host/port lama. Tautan ini dapat dipakai pada runner lama tanpa me-restart Chrome.
 
 ## Fitur dashboard
 
