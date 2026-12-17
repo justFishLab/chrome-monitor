@@ -66,7 +66,7 @@ Repository secrets:
 
 | Secret | Fungsi |
 |---|---|
-| `CF_TUNNEL_TOKEN` | Connector named tunnel |
+| `CF_TOKEN` | Connector named tunnel |
 | `VNC_PASSWORD` | Password VNC (8 karakter signifikan) |
 | `PROFILE_PASSPHRASE` | Enkripsi backup profil; pertahankan nilainya |
 | `CONTROL_TOKEN` | Ubah jadwal repository variable / dispatch runner berikutnya |
