@@ -19,8 +19,9 @@ test('console API handles telemetry, CSRF, tab selection without navigation, and
     const {id,method,params}=JSON.parse(data);methods.push(method);
     let result={};
     if(method==='Target.createTarget'){
-      const targetId=String(tabs.size+1);tabs.set(targetId,{id:targetId,title:'Example',url:params.url,type:'page'});result={targetId};
+      const targetId=String(tabs.size+1);tabs.set(targetId,{id:targetId,title:'Example',url:params.url,type:'page',webSocketDebuggerUrl:`ws://127.0.0.1:${mock.address().port}`});result={targetId};
     }
+    if(method==='Page.captureScreenshot') result={data:Buffer.from('mock-jpeg-frame').toString('base64')};
     ws.send(JSON.stringify({id,result}));
   }));
   await new Promise(resolve=>mock.listen(0,'127.0.0.1',resolve));
@@ -47,6 +48,12 @@ test('console API handles telemetry, CSRF, tab selection without navigation, and
   assert.equal(create.status,200);const {targetId}=await create.json();
   assert.equal((await send(`tabs/${targetId}/activate`,{})).status,200);
   assert.ok(methods.includes('Target.activateTarget'));
+  const screenshot=await fetch(`${base}/api/tabs/${targetId}/screenshot`);
+  assert.equal(screenshot.status,200);
+  assert.match(screenshot.headers.get('content-type'),/image\/jpeg/);
+  assert.equal(Buffer.from(await screenshot.arrayBuffer()).toString(),'mock-jpeg-frame');
+  assert.ok(methods.includes('Page.captureScreenshot'));
+  assert.equal((await fetch(`${base}/api/tabs/${targetId}/screenshot`,{headers:{'If-None-Match':screenshot.headers.get('etag')}})).status,304);
   assert.ok(!methods.includes('Page.navigate')&&!methods.includes('Page.reload'));
   const status=await fetch(`${base}/api/status`).then(r=>r.json());
   assert.equal(status.tabs[0].url,'https://example.com/?a=1&b=2');assert.ok(status.tabs[0].openedAt);

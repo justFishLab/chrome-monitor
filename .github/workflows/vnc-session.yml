@@ -41,6 +41,33 @@ jobs:
           test -n "$PROFILE_PASSPHRASE"
           test -n "$VNC_PASSWORD"
           echo "SESSION_STARTED=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Enable temporary swap for many tabs
+        run: |
+          set -euo pipefail
+          if [ -n "$(swapon --show --noheadings --output=NAME)" ]; then
+            echo "Runner already has active swap; leaving it unchanged."
+            free -h
+            exit 0
+          fi
+          available=$(df --output=avail -B1 / | tail -1 | tr -d ' ')
+          target=$((4 * 1024 * 1024 * 1024))
+          if [ "$available" -lt "$target" ]; then
+            echo "Not enough disk for 4 GiB swap; continuing without additional swap."
+            free -h
+            exit 0
+          fi
+          if ! sudo fallocate -l 4G /swapfile; then
+            sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+          fi
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          if sudo swapon /swapfile; then
+            sudo sysctl -w vm.swappiness=20 || true
+            echo "Added 4 GiB temporary swap for this runner."
+          else
+            echo "Swap activation unavailable; continuing with RAM only."
+          fi
+          free -h
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

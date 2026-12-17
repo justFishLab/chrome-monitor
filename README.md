@@ -21,7 +21,8 @@ Dashboard **Vite + React + TypeScript + Tailwind CSS**, berjalan di GitHub-hoste
 
 - Statistik realtime (SSE, setiap 2 detik): penggunaan CPU, logical threads, core yang terlihat oleh VM, RAM, disk, load average, hostname, waktu sesi.
 - Input URL membuat **tab baru** lewat CDP.
-- Setiap tab memiliki kartu, judul, URL, ID dan runtime sejak pertama terdeteksi console. Navigasi dalam tab tidak mereset runtime; ini bukan waktu percakapan Arena.
+- Setiap tab memiliki kartu, judul, URL, ID, runtime, dan tombol **Live screenshot**. Preview hanya menangkap tab yang dipilih tiap 5 detik; frame yang tidak berubah tidak dikirim ulang. Screenshot diproses di memori dan tidak ditulis ke disk. Workflow masih mengunggah `/tmp/arena-login-check.png` sebagai artifact pemeriksaan login; file diagnostik itu terpisah dari preview screenshot, dan dihapus sesudah unggah.
+- Jika runner belum memiliki swap aktif, workflow mencoba menambahkan swap sementara 4 GiB. Swap ikut hilang saat GitHub runner dihancurkan; metrik RAM menampilkan penggunaan swap. Navigasi dalam tab tidak mereset runtime; ini bukan waktu percakapan Arena.
 - **Open tab in VNC** memfokuskan tab yang sudah ada, tanpa reload, lalu membuka viewer. Masukkan password VNC yang telah disiapkan.
 - VNC adalah **satu desktop bersama**, bukan satu desktop terpisah per kartu. Tutup viewer untuk memutus tampilan; Chrome tetap hidup.
 - **Periksa login** membaca indikator UI Google/Arena tanpa menampilkan nilai cookie. Jika hasil belum terkonfirmasi, periksa melalui VNC.

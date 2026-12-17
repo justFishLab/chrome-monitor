@@ -40,6 +40,8 @@ let previousCpu = os.cpus();
 const seen = new Map();
 let snapshot = { connected: false, tabs: [], error: 'Menghubungkan Chrome…' };
 let busy = false;
+let screenshotBusy = false;
+const screenshotEtags = new Map();
 async function collect() {
   if (busy) return;
   busy = true;
@@ -55,13 +57,18 @@ async function collect() {
     const disk = fs.statfsSync('/');
     let coreCount = null;
     try { coreCount = new Set(fs.readFileSync('/proc/cpuinfo','utf8').trim().split('\n\n').map(block => `${block.match(/physical id\s*:\s*(\d+)/)?.[1]}:${block.match(/core id\s*:\s*(\d+)/)?.[1]}`)).size; } catch {}
-    const metrics = { cpu: total ? (1-idle/total)*100 : 0, threads: cpus.length, cores: coreCount, cpuModel: cpus[0]?.model, ramTotal: os.totalmem(), ramUsed: os.totalmem()-os.freemem(), diskTotal: disk.blocks*disk.bsize, diskUsed: (disk.blocks-disk.bfree)*disk.bsize, load: os.loadavg(), machineUptime: os.uptime(), hostname: os.hostname(), platform: `${os.type()} ${os.release()}` };
+    const meminfo = fs.readFileSync('/proc/meminfo','utf8');
+    const memKb = name => Number(meminfo.match(new RegExp(`^${name}:\\s+(\\d+) kB$`,'m'))?.[1] || 0);
+    const swapTotal = memKb('SwapTotal') * 1024;
+    const swapFree = memKb('SwapFree') * 1024;
+    const metrics = { cpu: total ? (1-idle/total)*100 : 0, threads: cpus.length, cores: coreCount, cpuModel: cpus[0]?.model, ramTotal: os.totalmem(), ramUsed: os.totalmem()-os.freemem(), swapTotal, swapUsed: Math.max(0,swapTotal-swapFree), diskTotal: disk.blocks*disk.bsize, diskUsed: (disk.blocks-disk.bfree)*disk.bsize, load: os.loadavg(), machineUptime: os.uptime(), hostname: os.hostname(), platform: `${os.type()} ${os.release()}` };
     let tabs = [], connected = true, error = '';
     try {
       const pages = await cdp.pages();
       for (const t of pages) if (!seen.has(t.id)) seen.set(t.id, Date.now());
       for (const id of seen.keys()) if (!pages.some(t => t.id === id)) seen.delete(id);
       tabs = pages.map(t => ({ id: t.id, title: t.title, url: t.url, openedAt: seen.get(t.id) }));
+      for (const id of screenshotEtags.keys()) if (!pages.some(t => t.id === id)) screenshotEtags.delete(id);
     } catch { connected = false; error = 'Chrome/CDP tidak tersambung.'; }
     snapshot = { connected, tabs, error, metrics, session: { ...session, endsAt: control.deadline(session.start,session.minutes), hardLimit: session.start+360*60000 }, timestamp: Date.now() };
     for (const client of clients) client.write(`data: ${JSON.stringify(snapshot)}\n\n`);
@@ -84,6 +91,27 @@ app.post('/api/tabs/:id/activate', async (req,res) => {
   if (!(await cdp.pages()).some(t => t.id === req.params.id)) throw new Error('Tab sudah tidak ada.');
   await command('Target.activateTarget',{ targetId:req.params.id });
   res.json({ ok: true });
+});
+app.get('/api/tabs/:id/screenshot', async (req,res) => {
+  if (screenshotBusy) return res.status(429).json({ error: 'Screenshot sebelumnya masih diproses.' });
+  screenshotBusy = true;
+  let pageSession;
+  try {
+    const target = (await cdp.pages()).find(t => t.id === req.params.id);
+    if (!target) return res.status(404).json({ error: 'Tab sudah tidak ada.' });
+    pageSession = await cdp.attach(target);
+    const result = await pageSession.send('Page.captureScreenshot', { format:'jpeg', quality:58, fromSurface:true, captureBeyondViewport:false });
+    const image = Buffer.from(result.data,'base64');
+    const etag = `"${crypto.createHash('sha256').update(image).digest('hex')}"`;
+    const previous = screenshotEtags.get(target.id);
+    screenshotEtags.set(target.id,etag);
+    res.set({ 'Content-Type':'image/jpeg', 'Cache-Control':'no-store, no-cache, must-revalidate', 'X-Content-Type-Options':'nosniff', ETag:etag });
+    if (previous === etag && req.headers['if-none-match'] === etag) return res.status(304).end();
+    return res.status(200).end(image);
+  } finally {
+    pageSession?.close();
+    screenshotBusy = false;
+  }
 });
 app.post('/api/session', (req,res) => {
   const minutes = control.minutes(req.body.minutes);
