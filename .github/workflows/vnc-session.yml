@@ -26,7 +26,7 @@ jobs:
     env:
       DISPLAY: ':99'
       PROFILE: /home/runner/chrome-profile
-      HOSTNAME_VNC: vnc.justfish.dpdns.org
+      HOSTNAME_VNC: vnc1.justfish.dpdns.org
       SESSION_MINUTES: ${{ inputs.minutes }}
     steps:
       - uses: actions/checkout@v4
