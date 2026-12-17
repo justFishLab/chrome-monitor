@@ -44,8 +44,15 @@ jobs:
       - name: Enable temporary swap for many tabs
         run: |
           set -euo pipefail
-          if [ -n "$(swapon --show --noheadings --output=NAME)" ]; then
+          # /proc/swaps is portable across Ubuntu's swapon versions; do not
+          # touch an existing or active swap file (fallocate can report EBUSY).
+          if [ "$(wc -l < /proc/swaps)" -gt 1 ]; then
             echo "Runner already has active swap; leaving it unchanged."
+            free -h
+            exit 0
+          fi
+          if [ -e /swapfile ]; then
+            echo "An existing /swapfile is present; leaving it unchanged."
             free -h
             exit 0
           fi
@@ -57,10 +64,15 @@ jobs:
             exit 0
           fi
           if ! sudo fallocate -l 4G /swapfile; then
-            sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none
+            echo "Could not allocate swapfile; continuing without additional swap."
+            free -h
+            exit 0
           fi
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
+          if ! sudo chmod 600 /swapfile || ! sudo mkswap /swapfile; then
+            echo "Could not prepare swapfile; continuing without additional swap."
+            free -h
+            exit 0
+          fi
           if sudo swapon /swapfile; then
             sudo sysctl -w vm.swappiness=20 || true
             echo "Added 4 GiB temporary swap for this runner."
