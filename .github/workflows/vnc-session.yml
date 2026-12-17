@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate and start session clock
         env:
-          CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
+          CF_TUNNEL_TOKEN: ${{ secrets.CF_TOKEN }}
           PROFILE_PASSPHRASE: ${{ secrets.PROFILE_PASSPHRASE }}
           VNC_PASSWORD: ${{ secrets.VNC_PASSWORD }}
         run: |
@@ -73,7 +73,7 @@ jobs:
         run: bash scripts/start-desktop.sh
       - name: Start console and tunnel
         env:
-          CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
+          CF_TUNNEL_TOKEN: ${{ secrets.CF_TOKEN }}
           CONTROL_TOKEN: ${{ secrets.CONTROL_TOKEN }}
         run: |
           node server/index.cjs > /tmp/console.log 2>&1 &
